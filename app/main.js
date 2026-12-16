@@ -10,7 +10,10 @@
 //      ← { "$": "state", "active": true }               屏保开了 / 关了
 // 2. 单独跑（bin/dsh-screensaver.js）：`--now [主题]` 马上开，解开后退出；不带就常驻，等快捷键 / 空闲自动开。
 //    配置从 DSH_SCREENSAVER_CONFIG（JSON）读（bin/ 把数据目录的 config.json 和调用方带的合好了放进来）。
+// 常驻的（上面两种里不带 --now 的）每次解锁后用 RECYCLE_EXIT 退出，起它的那边马上换一个新进程：
+// 屏保开过一次，GPU 进程就留着上 GB 的显存缓存不还，新进程平时只占 80 MB 左右。
 import { app, dialog } from 'electron'
+import { BUSY_EXIT, RECYCLE_EXIT } from '../lib/launcher.js'
 import { registerScheme, serveScheme } from './paths.js'
 import { saverLang, Screensaver } from './saver.js'
 
@@ -29,8 +32,10 @@ function readConfig() {
 }
 
 // 同一时间只开一个：第二次 `dsh-screensaver --now` 交给已经在跑的那个去开，
-// 连同这次明说了的合盖不睡、每块屏幕的主题（比如桌宠开的、dsh 里配的是关，这一次也按桌宠的来）；没说就按那个实例自己的配置
-if (!app.requestSingleInstanceLock({ now, theme: nowTheme, lidAwake: readConfig().lidAwake, screens: readConfig().screens })) app.exit(0)
+// 连同这次明说了的合盖不睡、每块屏幕的主题（比如桌宠开的、dsh 里配的是关，这一次也按桌宠的来）；没说就按那个实例自己的配置。
+// 换新起来的常驻进程抢不到锁，是换新那一下有 `--now` 先拿了锁：退 BUSY_EXIT，起它的那边过一会儿再试
+if (!app.requestSingleInstanceLock({ now, theme: nowTheme, lidAwake: readConfig().lidAwake, screens: readConfig().screens }))
+  app.exit(!now && process.env.DSH_SCREENSAVER_RECYCLED ? BUSY_EXIT : 0)
 registerScheme()
 app.dock?.hide() // 不进程序坞，不抢 Cmd+Tab
 
@@ -105,14 +110,20 @@ async function main() {
     say: (text) => (controlled ? send({ $: 'log', text }) : console.log(text)),
     onState: (active) => {
       if (controlled) send({ $: 'state', active })
+      if (active) return
       // 单独跑、--now 开的：解开就退出
-      if (!active && now && !controlled) void quit()
+      if (now && !controlled) void quit()
+      // 常驻的：解开后换个新进程，把屏保期间涨上去的内存还给系统。
+      // 手动开着合盖不睡时不换：新进程启动时会把它当成上次没关掉的给恢复了
+      else if (!now && !saver.lid.active) void quit(RECYCLE_EXIT)
     },
   })
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     if (data?.now) void saver.start(data.theme, { lidAwake: data.lidAwake, screens: Array.isArray(data.screens) ? data.screens : undefined })
   })
-  app.on('window-all-closed', () => {}) // 屏保关了程序不退：等下一次快捷键 / 指令
+  // 窗口全关了不走 Electron 默认的退出：要不要退、用什么退出码，由上面的 onState 决定
+  // （常驻的解锁后退 RECYCLE_EXIT 换新进程，手动开着合盖不睡时才一直不退）
+  app.on('window-all-closed', () => {})
   app.on('before-quit', (e) => {
     if (!quitting) {
       e.preventDefault()
