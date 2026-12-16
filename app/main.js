@@ -10,7 +10,10 @@
 //      ← { "$": "state", "active": true }               屏保开了 / 关了
 // 2. 单独跑（bin/dsh-screensaver.js）：`--now [主题]` 马上开，解开后退出；不带就常驻，等快捷键 / 空闲自动开。
 //    配置从 DSH_SCREENSAVER_CONFIG（JSON）读（bin/ 把数据目录的 config.json 和调用方带的合好了放进来）。
+// 常驻的（上面两种里不带 --now 的）每次解锁后用 RECYCLE_EXIT 退出，起它的那边马上换一个新进程：
+// 屏保开过一次，GPU 进程就留着上 GB 的显存缓存不还，新进程平时只占 80 MB 左右。
 import { app, dialog } from 'electron'
+import { RECYCLE_EXIT } from '../lib/launcher.js'
 import { registerScheme, serveScheme } from './paths.js'
 import { saverLang, Screensaver } from './saver.js'
 
@@ -105,8 +108,12 @@ async function main() {
     say: (text) => (controlled ? send({ $: 'log', text }) : console.log(text)),
     onState: (active) => {
       if (controlled) send({ $: 'state', active })
+      if (active) return
       // 单独跑、--now 开的：解开就退出
-      if (!active && now && !controlled) void quit()
+      if (now && !controlled) void quit()
+      // 常驻的：解开后换个新进程，把屏保期间涨上去的内存还给系统。
+      // 手动开着合盖不睡时不换：新进程启动时会把它当成上次没关掉的给恢复了
+      else if (!now && !saver.lid.active) void quit(RECYCLE_EXIT)
     },
   })
   app.on('second-instance', (_e, _argv, _cwd, data) => {
