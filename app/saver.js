@@ -465,6 +465,8 @@ export class Screensaver {
   }
 
   async setLidManual(on) {
+    // 先等启动时接交接 / 收拾上次的那一步做完，不然 adopt() 回来会把这次开关的结果盖掉
+    await this.lidReady
     if (on) {
       await this.lid.on()
       this.lidManual = this.lid.active
@@ -481,6 +483,7 @@ export class Screensaver {
   }
 
   async revokeLid() {
+    await this.lidReady
     this.lidManual = this.lidBySaver = false
     await this.lid.revoke()
     return this.lid.state()
