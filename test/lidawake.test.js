@@ -1,6 +1,6 @@
 // 合盖不睡：解析 pmset 输出、sudoers 规则只放行两条、开关只动自己开的、启动时收拾上次没关的、低电量自动关。
 // 命令都走假的 runner，不真碰 sudo 和 pmset。
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -86,6 +86,54 @@ describe('合盖不睡', () => {
     await l.off()
     expect(f.state.sleepDisabled).toBe(true)
     expect(f.calls.some((c) => c.endsWith('disablesleep 0'))).toBe(false)
+  })
+
+  it('换新进程：手动开着的交接给新进程，旧进程收尾时不关，新进程接着管', async () => {
+    const f = fake()
+    const old = lid(f)
+    await old.on()
+    // 父进程用测试进程自己：交接守护一直看得到它在，不会去恢复睡眠
+    expect(old.handoff(process.pid)).toBe(true)
+    expect(old.active).toBe(false)
+    expect(readFileSync(join(DIR, 'lid-awake.handoff'), 'utf8')).toBe(String(process.pid))
+    await old.off() // 旧进程退出时 shutdown() 会调：交接后什么都不动
+    expect(f.state.sleepDisabled).toBe(true)
+    expect(f.calls.some((c) => c.endsWith('disablesleep 0'))).toBe(false)
+
+    const next = lid(f)
+    expect(await next.adopt(process.pid)).toBe(true)
+    expect(next.active).toBe(true)
+    expect(f.state.sleepDisabled).toBe(true)
+    expect(existsSync(join(DIR, 'lid-awake.handoff'))).toBe(false)
+    expect(readFileSync(join(DIR, 'lid-awake.on'), 'utf8')).toBe(String(process.pid))
+    await next.off()
+    expect(f.state.sleepDisabled).toBe(false)
+    expect(existsSync(join(DIR, 'lid-awake.on'))).toBe(false)
+  })
+
+  it('没开着就不交接；父进程对不上、睡眠其实已经恢复了都不接，交给 recover() 收拾', async () => {
+    expect(lid(fake()).handoff(process.pid)).toBe(false)
+    expect(existsSync(join(DIR, 'lid-awake.handoff'))).toBe(false)
+    expect(await lid(fake()).adopt(process.pid)).toBe(false) // 没有交接文件
+
+    const f = fake()
+    const old = lid(f)
+    await old.on()
+    old.handoff(process.pid)
+    const other = lid(f)
+    expect(await other.adopt(process.pid + 1)).toBe(false)
+    expect(other.active).toBe(false)
+    expect(existsSync(join(DIR, 'lid-awake.handoff'))).toBe(false)
+    expect(await other.recover()).toBe(true)
+    expect(f.state.sleepDisabled).toBe(false)
+
+    const g = fake()
+    const old2 = lid(g)
+    await old2.on()
+    old2.handoff(process.pid)
+    g.state.sleepDisabled = false // 交接期间被别处恢复了（比如低电量）
+    expect(await lid(g).adopt(process.pid)).toBe(false)
+    expect(existsSync(join(DIR, 'lid-awake.handoff'))).toBe(false)
   })
 
   it('启动时看到上次的记号：把睡眠恢复', async () => {

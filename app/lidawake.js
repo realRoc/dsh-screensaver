@@ -8,10 +8,14 @@
 //   SleepDisabled 是持久设置，不恢复的话电脑塞进包里也不睡。
 // - 屏保启动时看到记号文件（上次没收尾）就先恢复。
 // - 用电池时电量掉到 LOW_BATTERY 以下自动恢复睡眠。
+// - 常驻进程解锁后换新（main.js 的 RECYCLE_EXIT）时，手动开着的合盖不睡交接给新进程，不关：
+//   旧进程 handoff()：在数据目录留一个交接文件（写着父进程 pid），起一个盯着父进程的小 shell 顶上空档；
+//   新进程（换新起来的才认）adopt()：父进程对得上就接过来（记号改成自己的 pid、起自己的守护），再删交接文件，
+//   小 shell 看到交接文件没了就自己退。父进程在交接期间没了，或者 30 秒还没人接（新进程起不来），小 shell 把睡眠恢复回来。
 //
 // 这里不碰 Electron，命令都走注入的 run，好测。
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 export const PMSET = '/usr/bin/pmset'
@@ -19,6 +23,9 @@ export const SUDO = '/usr/bin/sudo'
 export const RULE_FILE = '/etc/sudoers.d/dsh-screensaver-pmset'
 export const LOW_BATTERY = 20
 const MARKER = 'lid-awake.on'
+const HANDOFF = 'lid-awake.handoff'
+/** 交接最多等多久（秒）：新进程正常 1～2 秒就接走；过了还没接（dsh 模式下新进程起不来不会重起），就恢复睡眠 */
+const HANDOFF_MAX_S = 30
 const BATTERY_POLL_MS = 60_000
 export const run = (cmd, args) =>
   new Promise((resolve) => {
@@ -78,6 +85,9 @@ export class LidAwake {
   }
   get marker() {
     return join(this.dataDir, MARKER)
+  }
+  get handoffFile() {
+    return join(this.dataDir, HANDOFF)
   }
   get active() {
     return this.ours
@@ -152,8 +162,56 @@ export class LidAwake {
       } catch {}
     }
   }
+  /**
+   * 换新进程前调（旧进程）：开着的合盖不睡不关，交给 parentPid 马上再起的新进程。
+   * 之后 this.ours 是 false，off() 不会再去关它。
+   */
+  handoff(parentPid = process.ppid) {
+    if (!this.ours) return false
+    this.stopBatteryWatch()
+    this.stopWatchdog()
+    writeFileSync(this.handoffFile, String(parentPid)) // 先写文件再起守护：守护只在文件还在时守
+    const script =
+      `n=0; while kill -0 "$1" 2>/dev/null && [ -f "$2" ] && [ $n -lt ${HANDOFF_MAX_S} ]; do sleep 1; n=$((n + 1)); done; ` +
+      `if [ -f "$2" ]; then [ -f "$3" ] && ${SUDO} -n ${PMSET} -a disablesleep 0; rm -f "$3" "$2"; fi`
+    const child = spawn(
+      '/bin/sh',
+      ['-c', script, 'dsh-screensaver-lid-handoff', String(parentPid), this.handoffFile, this.marker],
+      { detached: true, stdio: 'ignore' },
+    )
+    child.on('error', (e) => console.error('合盖交接守护没起来:', e))
+    child.unref()
+    this.ours = false
+    return true
+  }
+  /**
+   * 换新起来的新进程启动时调：旧进程交接过来的合盖不睡接着管（parentPid 是自己的父进程，要跟交接文件里的对上）。
+   * 接过来返回 true；没有交接、对不上、睡眠其实已经恢复了，返回 false（交接文件删掉，记号留给 recover() 收拾）。
+   */
+  async adopt(parentPid = process.ppid) {
+    if (!this.supported || !existsSync(this.handoffFile)) return false
+    let from = 0
+    try {
+      from = Number(readFileSync(this.handoffFile, 'utf8').trim())
+    } catch {}
+    const ok = from === parentPid && existsSync(this.marker) && (await this.sleepDisabled().catch(() => false))
+    if (ok) {
+      writeFileSync(this.marker, String(process.pid))
+      this.ours = true
+      this.startWatchdog() // 自己的守护先起来，再删交接文件让交接守护退出：中间没有没人守的空档
+      this.startBatteryWatch()
+    }
+    try {
+      unlinkSync(this.handoffFile)
+    } catch {}
+    return ok
+  }
   /** 启动时调：上次是我们开的、没来得及关，现在关掉 */
   async recover() {
+    // 没被接走的交接文件（换新没成）：删掉，交接守护跟着退，记号照下面恢复
+    try {
+      unlinkSync(this.handoffFile)
+    } catch {}
     if (!this.supported || !existsSync(this.marker)) return false
     try {
       if (await this.sleepDisabled()) await this.pmset(false)
