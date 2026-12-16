@@ -107,6 +107,7 @@ async function main() {
   await app.whenReady()
   serveScheme()
   saver = new Screensaver(readConfig(), {
+    recycled: !!process.env.DSH_SCREENSAVER_RECYCLED,
     say: (text) => (controlled ? send({ $: 'log', text }) : console.log(text)),
     onState: (active) => {
       if (controlled) send({ $: 'state', active })
@@ -114,8 +115,11 @@ async function main() {
       // 单独跑、--now 开的：解开就退出
       if (now && !controlled) void quit()
       // 常驻的：解开后换个新进程，把屏保期间涨上去的内存还给系统。
-      // 手动开着合盖不睡时不换：新进程启动时会把它当成上次没关掉的给恢复了
-      else if (!now && !saver.lid.active) void quit(RECYCLE_EXIT)
+      // 手动开着的合盖不睡交接给新进程（lidawake.js 的 handoff / adopt），不关
+      else if (!now) {
+        if (saver.lidManual) saver.lid.handoff()
+        void quit(RECYCLE_EXIT)
+      }
     },
   })
   app.on('second-instance', (_e, _argv, _cwd, data) => {

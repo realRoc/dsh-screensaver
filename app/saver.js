@@ -58,8 +58,9 @@ const SAY = {
 export class Screensaver {
   /**
    * @param {{ theme?: string, screens?: string[], lidAwake?: boolean, idleMinutes?: number, shortcut?: string }} config
-   * @param {{ say?: (text: string) => void, onState?: (active: boolean) => void }} hooks
-   *   say：给人看的一句话（dsh 里打到日志）；onState：屏保开了 / 关了
+   * @param {{ say?: (text: string) => void, onState?: (active: boolean) => void, recycled?: boolean }} hooks
+   *   say：给人看的一句话（dsh 里打到日志）；onState：屏保开了 / 关了；
+   *   recycled：这是换新起来的进程，先接旧进程交接过来的手动合盖不睡（lidawake.js 的 adopt）
    */
   constructor(config = {}, hooks = {}) {
     this.config = {}
@@ -95,7 +96,13 @@ export class Screensaver {
       this.lidBySaver = this.lidManual = false
       this.say(why)
     })
-    void this.lid.recover().then((did) => did && this.say(SAY.lidRecovered[saverLang()]))
+    // 换新起来的先接旧进程手动开着的合盖不睡；没接到（或不是换新起来的）再收拾上次没关的。开屏保前等它弄完
+    this.lidReady = (hooks.recycled ? this.lid.adopt() : Promise.resolve(false))
+      .then(async (adopted) => {
+        if (adopted) this.lidManual = true
+        else if (await this.lid.recover()) this.say(SAY.lidRecovered[saverLang()])
+      })
+      .catch((e) => console.error(e))
 
     ipcMain.handle('saver:unlock', (e) => (this.owns(e.sender) ? this.unlock() : { ok: false, msg: '' }))
     ipcMain.handle('saver:info', (e) => {
@@ -197,6 +204,7 @@ export class Screensaver {
     }
     for (const t of themes) mountTheme(t.id, t.dir)
     if (!this.canAuthenticate()) this.say(SAY.noAuth[saverLang()])
+    await this.lidReady
     if ((opts.lidAwake ?? this.config.lidAwake) !== false && !this.lid.active && this.lid.supported) {
       try {
         if (await this.lid.authorized()) {
