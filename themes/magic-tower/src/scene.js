@@ -3121,6 +3121,13 @@ const studyHD = new ShaderPass(hd2d.material.clone());
 studyHD.uniforms.uOn.value = 0;
 studyComposer.addPass(studyHD);
 studyComposer.renderToScreen = false;
+// 两条后期链的第二块缓冲只接全屏后期（泛光之后的调色、合成），从来不画场景：用不上多重采样和深度，去掉省下近一半离屏显存。
+// 场景只画进读缓冲，所以每帧开画前保证读缓冲是第一块（带多重采样的那块），哪天后期的 pass 数变成单数也不会画进第二块
+for (const c of [composer, studyComposer]) {
+  c.renderTarget2.samples = 0; c.renderTarget2.depthBuffer = false;
+  const render = c.render.bind(c);
+  c.render = (dt) => { if (c.readBuffer !== c.renderTarget1) c.swapBuffers(); render(dt); };
+}
 
 // 合成：符文传送门。半径从「书」所在的屏幕位置往外长，边缘是噪声撕开的、蓝金交替的光环，
 // 门里的画面带一点由小变大的拉伸，像从书页里钻出去 / 从书页里落回来

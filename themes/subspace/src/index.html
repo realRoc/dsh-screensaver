@@ -20,9 +20,6 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--hud);
     font: 13px/1.45 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; mix-blend-mode: screen; }
-  #vignette { position: fixed; inset: 0; pointer-events: none;
-    background: radial-gradient(ellipse at center, transparent 52%, rgba(0, 0, 0, 0.6) 100%); }
 
   /* ---------- 左侧：会话日志 ---------- */
   #log { position: fixed; left: 3.4vw; top: 50%; width: min(400px, 34vw); transform: translateY(-50%);
@@ -101,8 +98,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="vignette"></div>
-<div id="flash"></div>
+<!-- 暗角、跃迁闪光画在画布的最后一道后期里（main.js 的 overlayPass），不另盖全屏的层 -->
 
 <aside id="log">
   <header><span class="pulse"></span><b id="logTitle"></b><span id="logSub"></span></header>
