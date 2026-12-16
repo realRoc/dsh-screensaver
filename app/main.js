@@ -115,8 +115,9 @@ async function main() {
       // 单独跑、--now 开的：解开就退出
       if (now && !controlled) void quit()
       // 常驻的：解开后换个新进程，把屏保期间涨上去的内存还给系统。
-      // 手动开着的合盖不睡交接给新进程（lidawake.js 的 handoff / adopt），不关
-      else if (!now) {
+      // 手动开着的合盖不睡交接给新进程（lidawake.js 的 handoff / adopt），不关。
+      // 正在退出（quit() 里 shutdown 关屏保也会走到这里）不换新也不交接：shutdown 接着会把合盖不睡关掉
+      else if (!now && !quitting) {
         if (saver.lidManual) saver.lid.handoff()
         void quit(RECYCLE_EXIT)
       }
@@ -126,7 +127,7 @@ async function main() {
     if (data?.now) void saver.start(data.theme, { lidAwake: data.lidAwake, screens: Array.isArray(data.screens) ? data.screens : undefined })
   })
   // 窗口全关了不走 Electron 默认的退出：要不要退、用什么退出码，由上面的 onState 决定
-  // （常驻的解锁后退 RECYCLE_EXIT 换新进程，手动开着合盖不睡时才一直不退）
+  // （常驻的解锁后退 RECYCLE_EXIT 换新进程，手动开着的合盖不睡先交接给新进程）
   app.on('window-all-closed', () => {})
   app.on('before-quit', (e) => {
     if (!quitting) {

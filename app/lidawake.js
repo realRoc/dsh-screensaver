@@ -11,7 +11,7 @@
 // - 常驻进程解锁后换新（main.js 的 RECYCLE_EXIT）时，手动开着的合盖不睡交接给新进程，不关：
 //   旧进程 handoff()：在数据目录留一个交接文件（写着父进程 pid），起一个盯着父进程的小 shell 顶上空档；
 //   新进程（换新起来的才认）adopt()：父进程对得上就接过来（记号改成自己的 pid、起自己的守护），再删交接文件，
-//   小 shell 看到交接文件没了就自己退。父进程在交接期间没了（新进程起不来），小 shell 把睡眠恢复回来。
+//   小 shell 看到交接文件没了就自己退。父进程在交接期间没了，或者 30 秒还没人接（新进程起不来），小 shell 把睡眠恢复回来。
 //
 // 这里不碰 Electron，命令都走注入的 run，好测。
 import { execFile, spawn } from 'node:child_process'
@@ -24,6 +24,8 @@ export const RULE_FILE = '/etc/sudoers.d/dsh-screensaver-pmset'
 export const LOW_BATTERY = 20
 const MARKER = 'lid-awake.on'
 const HANDOFF = 'lid-awake.handoff'
+/** 交接最多等多久（秒）：新进程正常 1～2 秒就接走；过了还没接（dsh 模式下新进程起不来不会重起），就恢复睡眠 */
+const HANDOFF_MAX_S = 30
 const BATTERY_POLL_MS = 60_000
 export const run = (cmd, args) =>
   new Promise((resolve) => {
@@ -170,7 +172,7 @@ export class LidAwake {
     this.stopWatchdog()
     writeFileSync(this.handoffFile, String(parentPid)) // 先写文件再起守护：守护只在文件还在时守
     const script =
-      'while kill -0 "$1" 2>/dev/null && [ -f "$2" ]; do sleep 1; done; ' +
+      `n=0; while kill -0 "$1" 2>/dev/null && [ -f "$2" ] && [ $n -lt ${HANDOFF_MAX_S} ]; do sleep 1; n=$((n + 1)); done; ` +
       `if [ -f "$2" ]; then [ -f "$3" ] && ${SUDO} -n ${PMSET} -a disablesleep 0; rm -f "$3" "$2"; fi`
     const child = spawn(
       '/bin/sh',
