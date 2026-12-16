@@ -11,6 +11,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { createVortex } from './vortex.js'
 import { createSplats } from './splats.js'
 
@@ -97,9 +98,45 @@ composer.addPass(renderPass)
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.55, 0.32)
 composer.addPass(bloom)
 composer.addPass(new OutputPass())
+// 暗角和跃迁闪光画在最后一道后期里，不用盖在画布上的两层全屏 div：盖在 WebGL 画布上的元素各自要一整屏的合成层
+// （4K 屏上一层 30 多 MB），画进画布就省了。公式照原来的 CSS 算，都在 OutputPass 之后的 sRGB 值上（跟页面合成一样）：
+//   暗角：radial-gradient(ellipse at center, transparent 52%, rgba(0,0,0,.6) 100%) 盖上去
+//   闪光：radial-gradient(circle at 50% 50%, c0 0%, c1 中间档, c2 100%) 以 mix-blend-mode: screen、透明度 uFlash 叠上去
+// 颜色直接是 sRGB 的 0～1（用 Vector3，不经过 three 的色彩空间换算）
+const srgb = (h) => new THREE.Vector3(((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255)
+const FLASH = {
+  warm: { c: [0xffffff, 0xffe2b8, 0xff9b4a].map(srgb), mid: 0.4 },
+  cool: { c: [0xffffff, 0xd6ecff, 0x5f9fff].map(srgb), mid: 0.38 },
+}
+const overlayPass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null }, uAspect: { value: innerWidth / innerHeight }, uFlash: { value: 0 },
+    uC0: { value: FLASH.cool.c[0].clone() }, uC1: { value: FLASH.cool.c[1].clone() }, uC2: { value: FLASH.cool.c[2].clone() }, uMid: { value: FLASH.cool.mid },
+  },
+  vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tDiffuse; uniform float uAspect, uFlash, uMid; uniform vec3 uC0, uC1, uC2; varying vec2 vUv;
+    void main(){
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec2 p = vUv - 0.5;
+      // ellipse 默认 farthest-corner：椭圆跟画面同比例、100% 落在四个角上
+      float a = 0.6 * clamp((length(p) * 1.41421356 - 0.52) / 0.48, 0.0, 1.0);
+      vec3 col = c.rgb * (1.0 - a);
+      if (uFlash > 0.0) {
+        // circle 默认 farthest-corner：按像素算的正圆，半径是中心到角的距离
+        vec2 q = p * vec2(uAspect, 1.0);
+        float d = length(q) / length(vec2(uAspect, 1.0) * 0.5);
+        vec3 s = d < uMid ? mix(uC0, uC1, d / uMid) : mix(uC1, uC2, clamp((d - uMid) / (1.0 - uMid), 0.0, 1.0));
+        col = mix(col, col + s - col * s, uFlash);
+      }
+      gl_FragColor = vec4(col, c.a);
+    }`,
+})
+composer.addPass(overlayPass)
 
 addEventListener('resize', () => {
   for (const c of [camera, auxCam]) { c.aspect = innerWidth / innerHeight; c.updateProjectionMatrix() }
+  overlayPass.uniforms.uAspect.value = innerWidth / innerHeight
   renderer.setSize(innerWidth, innerHeight)
   composer.setSize(innerWidth, innerHeight)
   renderer.getDrawingBufferSize(resV)
@@ -875,12 +912,11 @@ function setState(s) {
 }
 const enter = { from: new THREE.Vector3(), to: new THREE.Vector3(), look: new THREE.Vector3() }
 
-const flash = $('flash')
+// 跃迁闪光：最后一道后期（overlayPass）里叠上去，见上面
 function setFlash(v, warm) {
-  flash.style.opacity = v.toFixed(3)
-  flash.style.background = warm
-    ? 'radial-gradient(circle at 50% 50%, #fff 0%, #ffe2b8 40%, #ff9b4a 100%)'
-    : 'radial-gradient(circle at 50% 50%, #fff 0%, #d6ecff 38%, #5f9fff 100%)'
+  const u = overlayPass.uniforms, f = warm ? FLASH.warm : FLASH.cool
+  u.uFlash.value = Math.round(v * 1000) / 1000
+  u.uC0.value.copy(f.c[0]); u.uC1.value.copy(f.c[1]); u.uC2.value.copy(f.c[2]); u.uMid.value = f.mid
 }
 const _v = new THREE.Vector3()
 function screenUv(world, out) {
