@@ -6,7 +6,7 @@
 //   npx dsh-screensaver setup                       改配置（合盖不睡、主题、空闲自动开），别的子命令见 lib/cli.js
 // 配置存在数据目录的 config.json（lib/settings.js）；环境变量 DSH_SCREENSAVER_CONFIG（JSON）临时盖过它。
 import { CLI_USAGE, runCli } from '../lib/cli.js'
-import { launch, RECYCLE_EXIT } from '../lib/launcher.js'
+import { BUSY_EXIT, busyRetryMs, launch, RECYCLE_EXIT } from '../lib/launcher.js'
 import { explicitConfig } from '../lib/settings.js'
 
 const args = process.argv.slice(2)
@@ -35,13 +35,18 @@ const config = explicitConfig()
 let child = null
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => (child ? child.kill(sig) : process.exit(0)))
 
-// 常驻的屏保进程解锁后会用 RECYCLE_EXIT 退出（换掉屏保期间涨上去的内存），这边马上再起一个；别的退出码就跟着退
-async function run() {
+// 常驻的屏保进程解锁后会用 RECYCLE_EXIT 退出（换掉屏保期间涨上去的内存），这边马上再起一个；
+// 换新起来的抢不到锁（BUSY_EXIT，换新那一下有 --now 先拿了锁）就隔一会儿再试；别的退出码就跟着退
+let busy = 0
+async function run(recycled = false) {
   try {
-    child = await launch({ args, config })
+    child = await launch({ args, config, recycled })
     child.on('exit', (code) => {
       child = null
-      if (code === RECYCLE_EXIT) void run()
+      if (code === RECYCLE_EXIT) {
+        busy = 0
+        void run(true)
+      } else if (code === BUSY_EXIT) setTimeout(() => void run(true), busyRetryMs(busy++))
       else process.exit(code ?? 0)
     })
   } catch (e) {
